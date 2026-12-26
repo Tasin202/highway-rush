@@ -52,6 +52,65 @@ jobs:
           sed -i "s/^version\/name=.*/version\/name=\"$VER\"/; s/^version\/code=.*/version\/code=$((100 + GITHUB_RUN_NUMBER))/" game/export_presets.cfg
           grep -q "APP_VERSION := \"$VER\"" game/scripts/autoload/game_data.gd
 
+      - name: Add real car model (all cars)
+        run: |
+          wget -q -O game/models/car.glb https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CarConcept/glTF-Binary/CarConcept.glb
+          test "$(head -c4 game/models/car.glb)" = "glTF"
+          sed -i 's/GameData.APP_VERSION, 20,/GameData.APP_VERSION + " | Car model: Car Concept by Eric Chadwick, DGG (CC BY 4.0), modified", 20,/' game/scripts/ui/ui_manager.gd
+
+      - name: Fetch a matching model for each car
+        env:
+          SKETCHFAB_TOKEN: ${{ secrets.SKETCHFAB_TOKEN }}
+        run: |
+          cat > fetch.py <<'PY'
+          import json, os, urllib.parse, urllib.request
+          token = os.environ.get("SKETCHFAB_TOKEN", "")
+          API = "https://api.sketchfab.com/v3/"
+          CARS = dict(x.split("=") for x in ("accorda=honda accord|ecomx5=mazda mx5|gr86=toyota gr86|civix=honda civic type r|"
+              "silvia=nissan silvia s15|supra=toyota supra|mustang=ford mustang gt|challengor=dodge challenger|"
+              "landcruiser=toyota land cruiser|c63=mercedes c63|m5=bmw m5|rangero=range rover sport|corvette=corvette c8|"
+              "gt3rs=porsche 911 gt3 rs|gtr=nissan gtr|r8=audi r8|huracan=lamborghini huracan|720s=mclaren 720s|"
+              "laferrari=ferrari laferrari|veyron=bugatti veyron|chiron=bugatti chiron").split("|"))
+          def get(url, auth=False):
+              req = urllib.request.Request(url, headers={"Authorization": "Token " + token} if auth else {})
+              return json.load(urllib.request.urlopen(req, timeout=60))
+          report = []
+          for cid, q in CARS.items():
+              if not token:
+                  report.append("No SKETCHFAB_TOKEN secret, so no extra models were fetched.")
+                  break
+              found = False
+              try:
+                  query = urllib.parse.urlencode({"type": "models", "q": q, "downloadable": "true", "max_face_count": 80000, "count": 24})
+                  for hit in get(API + "search?" + query)["results"]:
+                      try:
+                          if q.split()[1] not in hit["name"].lower().replace("-", ""):
+                              continue
+                          m = get(API + "models/" + hit["uid"])
+                          lic = (m.get("license") or {}).get("label", "")
+                          if lic != "CC Attribution" and not lic.startswith("CC0"):
+                              continue
+                          glb = get(API + "models/" + hit["uid"] + "/download", True).get("glb")
+                          if not glb or glb.get("size", 0) > 12000000:
+                              continue
+                          data = urllib.request.urlopen(glb["url"], timeout=300).read()
+                          if data[:4] != b"glTF":
+                              continue
+                          open("game/models/%s.glb" % cid, "wb").write(data)
+                          report.append("- %s: %s by %s (%s) %s" % (cid, m["name"], m["user"]["displayName"], lic, m["viewerUrl"]))
+                          found = True
+                          break
+                      except Exception as e:
+                          print(cid, "skipped one:", e)
+              except Exception as e:
+                  print(cid, "search failed:", e)
+              if not found:
+                  report.append("- %s: NOT FOUND, uses the shared concept car" % cid)
+          open("credits.md", "w").write("Car models (modified to fit the game):\n\n" + "\n".join(report) + "\n")
+          print("\n".join(report))
+          PY
+          python3 fetch.py
+
       - name: Install Godot 4.3
         run: |
           URL=https://github.com/godotengine/godot/releases/download/4.3-stable
@@ -95,4 +154,4 @@ jobs:
             *.log
 
       - name: Publish release
-        run: gh release create "v$VER" out/HighwayDrive.apk --title "Highway Drive $VER" --notes "Download HighwayDrive.apk and install it." --latest --target "$GITHUB_SHA"
+        run: gh release create "v$VER" out/HighwayDrive.apk --title "Highway Drive $VER" --notes-file credits.md --latest --target "$GITHUB_SHA"
